@@ -18,6 +18,7 @@ import (
 	"github.com/QuantumNous/new-api/setting/billing_setting"
 	"github.com/QuantumNous/new-api/setting/model_setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
+	"github.com/QuantumNous/new-api/setting/ptcrys_pricing"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	hostreasoning "github.com/QuantumNous/new-api/setting/reasoning"
 	hosttypes "github.com/QuantumNous/new-api/types"
@@ -88,6 +89,16 @@ func ModelPriceHelper(c *gin.Context, info *relaycommon.RelayInfo, promptTokens 
 	modelPrice, usePrice := ratio_setting.GetModelPrice(billingModelName, false)
 
 	groupRatioInfo := HandleGroupRatio(c, info)
+
+	if scoped, managed, err := ptcrys_pricing.Lookup(info.UsingGroup, info.GetOriginModelName(), info.StartTime, common.QuotaPerUnit); managed {
+		if err != nil {
+			return hosttypes.PriceData{}, err
+		}
+		if !ptcrysScopedTextRequest(info) {
+			return hosttypes.PriceData{}, ptcrys_pricing.ErrUnavailable
+		}
+		return modelPriceHelperTieredExpr(c, info, info.GetOriginModelName(), promptTokens, groupRatioInfo, scoped)
+	}
 
 	// Check if this model uses tiered_expr billing
 	if billing_setting.GetBillingMode(billingModelName) == billing_setting.BillingModeTieredExpr {
@@ -227,6 +238,9 @@ func ModelPriceHelper(c *gin.Context, info *relaycommon.RelayInfo, promptTokens 
 
 // ModelPriceHelperPerCall 按次/按量计费的 PriceHelper (MJ、Task)
 func ModelPriceHelperPerCall(c *gin.Context, info *relaycommon.RelayInfo) (hosttypes.PriceData, error) {
+	if strings.HasPrefix(info.UsingGroup, ptcrys_pricing.Prefix) {
+		return hosttypes.PriceData{}, ptcrys_pricing.ErrUnavailable
+	}
 	groupRatioInfo := HandleGroupRatio(c, info)
 
 	modelPrice, success := ratio_setting.GetModelPrice(info.OriginModelName, true)
@@ -357,11 +371,70 @@ func resolveBillingModelName(origin string) string {
 	return matched
 }
 
+// Scope is intentionally narrower than a general OpenAI channel. Media,
+// premium service tiers and provider-managed extras still need their own cards.
+func ptcrysScopedTextRequest(info *relaycommon.RelayInfo) bool {
+	if info.RelayFormat != types.RelayFormatOpenAI && info.RelayFormat != types.RelayFormatOpenAIResponses {
+		return false
+	}
+	allowedTier := func(value string) bool { return value == "" || value == "default" || value == "standard" }
+	allowedTools := func(tools []dto.ToolCallRequest) bool {
+		for _, tool := range tools {
+			if tool.Type != "function" {
+				return false
+			}
+		}
+		return true
+	}
+	if info.Request == nil {
+		return false
+	}
+	if len(info.Request.GetTokenCountMeta().Files) != 0 {
+		return false
+	}
+	switch r := info.Request.(type) {
+	case *dto.GeneralOpenAIRequest:
+		modal := strings.TrimSpace(string(r.Modalities))
+		var tier string
+		if len(r.ServiceTier) > 0 && common.Unmarshal(r.ServiceTier, &tier) != nil {
+			return false
+		}
+		return allowedTier(tier) && (modal == "" || modal == "null" || modal == `["text"]`) && len(r.Audio) == 0 && len(r.SearchParameters) == 0 && r.WebSearchOptions == nil && len(r.ImageConfig) == 0 && allowedTools(r.Tools)
+	case *dto.OpenAIResponsesRequest:
+		if !allowedTier(r.ServiceTier) {
+			return false
+		}
+		if raw := strings.TrimSpace(string(r.Tools)); raw != "" && raw != "null" {
+			tools := r.GetToolsMap()
+			if tools == nil {
+				return false
+			}
+			for _, tool := range tools {
+				if tool["type"] != "function" {
+					return false
+				}
+			}
+		}
+		for _, input := range r.ParseInput() {
+			if input.Type == "input_image" || input.Type == "input_file" || input.Type == "input_audio" {
+				return false
+			}
+		}
+		return true
+	default:
+		return false
+	}
+}
+
 func modelPriceHelperTiered(c *gin.Context, info *relaycommon.RelayInfo, billingModelName string, promptTokens int, groupRatioInfo hosttypes.GroupRatioInfo) (hosttypes.PriceData, error) {
 	exprStr, ok := billing_setting.GetBillingExpr(billingModelName)
 	if !ok {
 		return hosttypes.PriceData{}, fmt.Errorf("model %s is configured as tiered_expr but has no billing expression", billingModelName)
 	}
+	return modelPriceHelperTieredExpr(c, info, billingModelName, promptTokens, groupRatioInfo, exprStr)
+}
+
+func modelPriceHelperTieredExpr(c *gin.Context, info *relaycommon.RelayInfo, billingModelName string, promptTokens int, groupRatioInfo hosttypes.GroupRatioInfo, exprStr string) (hosttypes.PriceData, error) {
 	exprHash := billingexpr.ExprHashString(exprStr)
 	usedVars := billingexpr.UsedVarsByHash(exprStr, exprHash)
 	if usedVars["u"] {

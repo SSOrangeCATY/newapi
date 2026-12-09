@@ -34,6 +34,7 @@ import (
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/service/authz"
 	_ "github.com/QuantumNous/new-api/setting/performance_setting"
+	"github.com/QuantumNous/new-api/setting/ptcrys_pricing"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 
 	"github.com/bytedance/gopkg/util/gopool"
@@ -371,6 +372,9 @@ func InitResources() error {
 		}
 	}
 	model.InitOptionMap()
+	if err := ptcrys_pricing.LoadFromEnv(); err != nil {
+		return err
+	}
 	if err := service.InitializeGroupRatioFollow(context.Background()); err != nil {
 		return fmt.Errorf("initialize group ratio sync: %w", err)
 	}

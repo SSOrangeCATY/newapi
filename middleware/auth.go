@@ -17,6 +17,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/service/authz"
+	"github.com/QuantumNous/new-api/setting/ptcrys_pricing"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 
 	"github.com/gin-gonic/gin"
@@ -650,6 +651,13 @@ func TokenAuth() func(c *gin.Context) {
 				}
 			}
 			userGroup = tokenGroup
+		}
+		if strings.HasPrefix(userGroup, ptcrys_pricing.Prefix) || strings.HasPrefix(userCache.Group, ptcrys_pricing.Prefix) {
+			method, path := c.Request.Method, c.Request.URL.Path
+			if userGroup == "auto" || !((method == http.MethodPost && (path == "/v1/chat/completions" || path == "/v1/responses")) || (method == http.MethodGet && path == "/v1/models")) {
+				abortWithOpenAiMessage(c, http.StatusServiceUnavailable, "Endpoint has no verified group pricing")
+				return
+			}
 		}
 		common.SetContextKey(c, constant.ContextKeyUsingGroup, userGroup)
 

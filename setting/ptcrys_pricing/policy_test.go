@@ -1,0 +1,48 @@
+package ptcrys_pricing
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/QuantumNous/new-api/pkg/billingexpr"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func TestPtcrysNominalScopedScheduleAndCache(t *testing.T) {
+	flat := `(len > 90000 ? tier("long", p*10+c*20+cr*1+cc*3+cc12h*6) : tier("base", p*5+c*10+cr*0.5+cc*1.5+cc12h*3))`
+	alternative := `tier("other", p*2+c*4+cr*1+cc*3+cc12h*6)`
+	raw, err := json.Marshal(Manifest{Schema: 1, Currency: "CNY", Scale: 100_000_000, SourceSHA256: strings.Repeat("1", 64), Groups: map[string]map[string]Rule{
+		"ptretail-1": {"fixture": {Expr: flat, Timezone: "Asia/Shanghai", WeekdaysOnly: true, Periods: []Period{{Start: 9 * 3600, End: 10 * 3600, Expr: flat + " * 2"}}}},
+		"ptretail-2": {"fixture": {Expr: alternative}},
+	}})
+	require.NoError(t, err)
+	m, err := Parse(raw)
+	require.NoError(t, err)
+	q := billingexpr.TokenParams{P: 10, C: 2, CR: 100, CC: 3, CC12h: 7, Len: 100_000}
+	in := time.Date(2026, 12, 9, 1, 30, 0, 0, time.UTC) // Wed 09:30 local.
+	off := in.Add(30 * time.Minute)
+	for _, v := range []struct {
+		g    string
+		at   time.Time
+		cost float64
+		tier string
+	}{
+		{"ptretail-1", in, 582, "long"}, {"ptretail-1", off, 291, "long"}, {"ptretail-1", in.Add(72 * time.Hour), 291, "long"}, {"ptretail-2", in, 179, "other"},
+	} {
+		e, ok := m.Expression(v.g, "fixture", v.at, 100_000_000)
+		require.True(t, ok)
+		result, trace, err := billingexpr.RunExpr(e, q)
+		require.NoError(t, err)
+		assert.Equal(t, v.cost, result)
+		assert.Equal(t, v.tier, trace.MatchedTier)
+	}
+	_, ok := m.Expression("ptretail-1", "Fixture", in, 100_000_000)
+	assert.False(t, ok)
+	_, ok = m.Expression("ptretail-1", "fixture", in, 500_000)
+	assert.False(t, ok)
+	_, ok = m.Expression("unrelated", "fixture", in, 100_000_000)
+	assert.False(t, ok)
+}
