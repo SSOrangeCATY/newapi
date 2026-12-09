@@ -468,8 +468,6 @@ func TokenAuthReadOnly() func(c *gin.Context) {
 			key = strings.TrimSpace(key[7:])
 		}
 		key = strings.TrimPrefix(key, "sk-")
-		parts := strings.Split(key, "-")
-		key = parts[0]
 
 		token, err := model.GetTokenByKey(key, false)
 		if err != nil {
@@ -567,15 +565,21 @@ func TokenAuth() func(c *gin.Context) {
 			if strings.HasPrefix(key, "Bearer ") || strings.HasPrefix(key, "bearer ") {
 				key = strings.TrimSpace(key[7:])
 			}
-			key = strings.TrimPrefix(key, "sk-")
-			parts = strings.Split(key, "-")
-			key = parts[0]
-		} else {
-			key = strings.TrimPrefix(key, "sk-")
-			parts = strings.Split(key, "-")
-			key = parts[0]
 		}
+		key = strings.TrimPrefix(key, "sk-")
 		token, err := model.ValidateUserToken(key)
+		if token == nil && errors.Is(err, model.ErrTokenInvalid) {
+			base, channel, ok := strings.Cut(key, "-")
+			if _, parseErr := strconv.ParseUint(channel, 10, 31); ok && parseErr == nil {
+				reserved, reserveErr := model.TokenKeyReserved(key)
+				if reserveErr != nil {
+					err = model.ErrDatabase
+				} else if !reserved {
+					token, err = model.ValidateUserToken(base)
+					parts = []string{base, channel}
+				}
+			}
+		}
 		if token != nil {
 			id := c.GetInt("id")
 			if id == 0 {

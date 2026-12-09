@@ -162,6 +162,11 @@ func GetHttpClient() *http.Client {
 	return httpClient
 }
 
+func groupRatioFetchProtectionEnabled() bool {
+	setting := system_setting.GetFetchSetting()
+	return setting != nil && setting.EnableSSRFProtection && !setting.AllowPrivateIp
+}
+
 // GetSSRFProtectedHTTPClient 返回带拨号时 SSRF 校验的客户端。
 // ssrfProtectedHTTPClient 由 InitHttpClient 在启动时初始化，运行期只读。
 func GetSSRFProtectedHTTPClient() *http.Client {

@@ -304,6 +304,14 @@ func GetTokenByKey(key string, fromDB bool) (token *Token, err error) {
 	return token, nil
 }
 
+// TokenKeyReserved includes soft-deleted tokens. An exact legacy key must never
+// be reinterpreted as an admin channel pin just because it has been revoked.
+func TokenKeyReserved(key string) (bool, error) {
+	var n int64
+	err := DB.Unscoped().Model(&Token{}).Where(commonKeyCol+" = ?", key).Limit(1).Count(&n).Error
+	return n > 0, err
+}
+
 func (token *Token) Insert() error {
 	var err error
 	err = DB.Create(token).Error

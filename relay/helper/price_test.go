@@ -802,3 +802,18 @@ func (s *priceTestReservation) GetPreConsumedQuota() int { return s.held }
 func (s *priceTestReservation) Reserve(quota int) error  { s.held = max(s.held, quota); return nil }
 
 func (s *priceTestReservation) ReserveBeforeSubmit(quota int) error { return s.Reserve(quota) }
+
+func TestManagedGroupRatioIsFrozenForTheRequest(t *testing.T) {
+	const group = "ptcrys-stream-snapshot"
+	saved := ratio_setting.GroupRatio2JSONString()
+	t.Cleanup(func() { require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(saved)) })
+	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"ptcrys-stream-snapshot":1}`))
+	ratio_setting.SetManagedGroupRatio(group, 0.12)
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	info := &relaycommon.RelayInfo{UsingGroup: group}
+	assert.Equal(t, 0.12, HandleGroupRatio(ctx, info).GroupRatio)
+	ratio_setting.SetManagedGroupRatio(group, 0.24)
+	assert.Equal(t, 0.12, HandleGroupRatio(ctx, info).GroupRatio)
+	newCtx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	assert.Equal(t, 0.24, HandleGroupRatio(newCtx, info).GroupRatio)
+}

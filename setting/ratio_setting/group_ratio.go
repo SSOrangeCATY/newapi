@@ -59,8 +59,26 @@ func GetGroupRatioSetting() *GroupRatioSetting {
 	return &groupRatioSetting
 }
 
+// Managed ratios alter billing and public effective prices, never the built-in
+// GroupRatio configuration JSON or the existence/visibility of a group.
+var managedGroupRatio = types.NewRWMap[string, float64]()
+
+func SetManagedGroupRatio(name string, ratio float64) bool {
+	if old, managed := managedGroupRatio.Get(name); managed && old == ratio {
+		return false
+	}
+	managedGroupRatio.Set(name, ratio)
+	return true
+}
+
 func GetGroupRatioCopy() map[string]float64 {
-	return groupRatioMap.ReadAll()
+	groups := groupRatioMap.ReadAll()
+	for name, ratio := range managedGroupRatio.ReadAll() {
+		if _, ok := groups[name]; ok {
+			groups[name] = ratio
+		}
+	}
+	return groups
 }
 
 func ContainsGroupRatio(name string) bool {
@@ -81,6 +99,9 @@ func GetGroupRatio(name string) float64 {
 	if !ok {
 		common.SysLog(common.LogText("group ratio not found: %s", name))
 		return 1
+	}
+	if v, managed := managedGroupRatio.Get(name); managed {
+		return v
 	}
 	return ratio
 }

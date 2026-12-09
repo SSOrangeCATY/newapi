@@ -47,6 +47,21 @@ func HandleGroupRatio(ctx *gin.Context, relayInfo *relaycommon.RelayInfo) hostty
 		relayInfo.UsingGroup = autoGroup.(string)
 	}
 
+	// Price helpers can run more than once on the same request (e.g.
+	// Responses conversion). Never re-read a group changed during that request.
+	type ratioKey struct{ owner, route string }
+	const snapshotKey = "ptcrys.group-ratio-snapshot"
+	cached, _ := ctx.Get(snapshotKey)
+	snapshots, _ := cached.(map[ratioKey]hosttypes.GroupRatioInfo)
+	if snapshots == nil {
+		snapshots = make(map[ratioKey]hosttypes.GroupRatioInfo)
+		ctx.Set(snapshotKey, snapshots)
+	}
+	key := ratioKey{relayInfo.UserGroup, relayInfo.UsingGroup}
+	if previous, ok := snapshots[key]; ok {
+		return previous
+	}
+
 	// check user group special ratio
 	userGroupRatio, ok := ratio_setting.GetGroupGroupRatio(relayInfo.UserGroup, relayInfo.UsingGroup)
 	if ok {
@@ -59,6 +74,7 @@ func HandleGroupRatio(ctx *gin.Context, relayInfo *relaycommon.RelayInfo) hostty
 		groupRatioInfo.GroupRatio = ratio_setting.GetGroupRatio(relayInfo.UsingGroup)
 	}
 
+	snapshots[key] = groupRatioInfo
 	return groupRatioInfo
 }
 
