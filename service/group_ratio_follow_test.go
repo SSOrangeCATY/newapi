@@ -3,7 +3,9 @@ package service
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
@@ -91,11 +93,18 @@ func TestGroupRatioFollowTwoIndependentRules(t *testing.T) {
 }
 
 func TestGroupRatioFollowUpstreamContract(t *testing.T) {
-	payload := `{"object":"sub2api.key_billing","schema_version":1,"billing_scope":"token","group_name":"vendor-A","group_rate_multiplier":0.1000,"user_rate_multiplier":0.03,"effective_rate_multiplier":0.3,"observed_at":"2026-12-10T01:00:00+08:00"}`
-	upstream, err := decodeSub2Ratio([]byte(payload), "vendor-A")
+	payload := `{"object":"sub2api.key_billing","schema_version":1,"billing_scope":"token","group_name":"vendor-A","group_id":19,"group_identity":"direct-key-v1","group_rate_multiplier":0.1000,"user_rate_multiplier":0.03,"effective_rate_multiplier":0.3,"observed_at":"2026-12-10T01:00:00+08:00"}`
+	now := time.Date(2026, 12, 9, 17, 0, 24, 0, time.UTC)
+	upstream, err := decodeSub2Ratio([]byte(payload), "vendor-A", 19, now)
 	require.NoError(t, err)
 	assert.Equal(t, "0.1", upstream)
-	_, err = decodeSub2Ratio([]byte(payload), "vendor-B")
+	_, err = decodeSub2Ratio([]byte(payload), "vendor-B", 19, now)
+	require.Error(t, err)
+	_, err = decodeSub2Ratio([]byte(payload), "vendor-A", 20, now)
+	require.Error(t, err)
+	_, err = decodeSub2Ratio([]byte(strings.ReplaceAll(payload, `"group_identity":"direct-key-v1",`, "")), "vendor-A", 19, now)
+	require.Error(t, err)
+	_, err = decodeSub2Ratio([]byte(payload), "vendor-A", 19, now.Add(2*time.Minute))
 	require.Error(t, err)
 	_, err = calculateGroupRatio("increment", "0.02", "0")
 	require.Error(t, err)

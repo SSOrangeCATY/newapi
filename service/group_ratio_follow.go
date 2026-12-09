@@ -23,6 +23,8 @@ import (
 )
 
 const groupRatioFollowScale = 8
+const trustedGroupIdentityHeader = "X-Sub2API-Billing-Group-Identity"
+const trustedGroupIdentity = "direct-key-v1"
 
 var ratioDecimalPattern = regexp.MustCompile(`^([0-9]{1,5})(\.[0-9]{1,16})?$`)
 var maxFollowRatio = decimal.NewFromInt(10000)
@@ -43,9 +45,10 @@ type GroupRatioFollowInput struct {
 type groupRatioConnection struct {
 	BaseURL string `json:"base_url"`
 	Token   string `json:"token"`
-	// Sub2API v1 does not expose group IDs. The operator must bind this dedicated
-	// API key to exactly this group (never an auto/fallback or reassignable key).
-	Group string `json:"group"`
+	// A dedicated key must be directly bound. Pin both the immutable group ID
+	// and its expected label; a response without proof never reprices this site.
+	Group   string `json:"group"`
+	GroupID int64  `json:"group_id"`
 }
 
 type GroupRatioConnectionChoice struct {
@@ -115,7 +118,7 @@ func readGroupRatioConnections() (map[string]groupRatioConnection, error) {
 	}
 	for alias, c := range connections {
 		u, e := url.Parse(c.BaseURL)
-		if alias == "" || c.Group == "" || strings.TrimSpace(c.Token) != c.Token || c.Token == "" || strings.ContainsAny(c.Token, "\r\n") || e != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.ForceQuery || u.RawPath != "" || (strings.TrimSuffix(u.Path, "/") != "" && strings.TrimSuffix(u.Path, "/") != "/v1") {
+		if alias == "" || c.Group == "" || strings.TrimSpace(c.Group) != c.Group || len(c.Group) > 200 || c.GroupID <= 0 || strings.TrimSpace(c.Token) != c.Token || c.Token == "" || strings.ContainsAny(c.Token, "\r\n") || e != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.ForceQuery || u.RawPath != "" || (strings.TrimSuffix(u.Path, "/") != "" && strings.TrimSuffix(u.Path, "/") != "/v1") {
 			return nil, errors.New("Invalid upstream connection configuration")
 		}
 	}
@@ -135,20 +138,25 @@ func GroupRatioConnections() ([]GroupRatioConnectionChoice, error) {
 	return result, nil
 }
 
-func decodeSub2Ratio(body []byte, group string) (string, error) {
+func decodeSub2Ratio(body []byte, group string, groupID int64, now time.Time) (string, error) {
 	var r struct {
-		Object     string      `json:"object"`
-		Version    int         `json:"schema_version"`
-		Scope      string      `json:"billing_scope"`
-		Group      string      `json:"group_name"`
-		Ratio      json.Number `json:"group_rate_multiplier"`
-		ObservedAt time.Time   `json:"observed_at"`
+		Object        string      `json:"object"`
+		Version       int         `json:"schema_version"`
+		Scope         string      `json:"billing_scope"`
+		Group         string      `json:"group_name"`
+		GroupID       int64       `json:"group_id"`
+		GroupIdentity string      `json:"group_identity"`
+		Ratio         json.Number `json:"group_rate_multiplier"`
+		ObservedAt    time.Time   `json:"observed_at"`
 	}
 	if json.Unmarshal(body, &r) != nil || r.Version != 1 || r.Scope != "token" || r.Object != "sub2api.key_billing" || r.ObservedAt.IsZero() {
 		return "", errors.New("Unexpected upstream billing response")
 	}
-	if r.Group != "" && r.Group != group {
+	if r.GroupIdentity != trustedGroupIdentity || r.GroupID != groupID || groupID <= 0 || r.Group != group || group == "" {
 		return "", errors.New("Upstream group does not match connection")
+	}
+	if r.ObservedAt.Before(now.Add(-90*time.Second)) || r.ObservedAt.After(now.Add(30*time.Second)) {
+		return "", errors.New("Unexpected upstream billing response")
 	}
 	// Use the declared group base only, never the token's personal/peak rate.
 	v, err := parseFollowRatio(r.Ratio.String())
@@ -182,6 +190,7 @@ func readUpstreamGroupRatio(ctx context.Context, alias, group string) (string, e
 	req.Header.Set("Authorization", "Bearer "+c.Token)
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("Cache-Control", "no-cache")
+	req.Header.Set(trustedGroupIdentityHeader, trustedGroupIdentity)
 	resp, err := cl.Do(req)
 	if err != nil {
 		return "", errors.New("Upstream request failed or timed out")
@@ -189,7 +198,7 @@ func readUpstreamGroupRatio(ctx context.Context, alias, group string) (string, e
 	defer resp.Body.Close()
 	switch resp.StatusCode {
 	case 200:
-	case 401, 403:
+	case 401, 403, 409:
 		return "", errors.New("Upstream authentication failed or group unavailable")
 	default:
 		return "", errors.New("Upstream returned an unsuccessful response")
@@ -198,7 +207,7 @@ func readUpstreamGroupRatio(ctx context.Context, alias, group string) (string, e
 	if err != nil || len(body) > 65536 {
 		return "", errors.New("Unexpected upstream billing response")
 	}
-	return decodeSub2Ratio(body, group)
+	return decodeSub2Ratio(body, group, c.GroupID, time.Now())
 }
 
 func PreviewGroupRatioFollow(ctx context.Context, input GroupRatioFollowInput) (upstream, computed string, err error) {
