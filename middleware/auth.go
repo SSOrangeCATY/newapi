@@ -666,6 +666,10 @@ func TokenAuth() func(c *gin.Context) {
 			return
 		}
 		release, err := service.AdmitRelayForTransfer(c, token.UserId)
+		if errors.Is(err, service.ErrLegacyQQVerificationRequired) {
+			abortWithOpenAiMessage(c, http.StatusForbidden, "请先在旧站完成 QQ 群认证后再使用 API。", types.ErrorCodeAccessDenied)
+			return
+		}
 		if err != nil {
 			abortWithOpenAiMessage(c, http.StatusServiceUnavailable, "Account temporarily unavailable during transfer")
 			return

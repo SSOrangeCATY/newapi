@@ -48,6 +48,9 @@ func discardAdmissionConn(conn *sql.Conn) {
 func AdmitRelayForTransfer(c *gin.Context, userID int) (func(), error) {
 	mode := os.Getenv("PTCRYS_RELAY_ADMISSION_MODE")
 	if mode == "" {
+		if legacyQQPolicy() != "" {
+			return nil, errRelayAdmissionUnavailable
+		}
 		return func() {}, nil
 	}
 	if mode != "required" || userID <= 0 || common.BatchUpdateEnabled || !common.UsingMainDatabase(common.DatabaseTypePostgreSQL) {
@@ -101,6 +104,12 @@ func AdmitRelayForTransfer(c *gin.Context, userID int) (func(), error) {
 	if err != nil || !allowed {
 		unlock()
 		return nil, errRelayAdmissionUnavailable
+	}
+	if legacyQQPolicy() != "" {
+		if err := checkLegacyQQ(ctx, conn, userID); err != nil {
+			unlock()
+			return nil, err
+		}
 	}
 	lease := &relayAdmissionLease{unlock: unlock}
 	lease.references.Store(1)

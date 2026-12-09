@@ -246,6 +246,10 @@ func PtcrysLegacyUsage(c *gin.Context) {
 	// In transfer mode, reads also verify the current account owner. A stale
 	// request cannot display its previously selected origin's wallet.
 	release, err := service.AdmitRelayForTransfer(c, uid)
+	if errors.Is(err, service.ErrLegacyQQVerificationRequired) {
+		c.JSON(http.StatusForbidden, gin.H{"error": gin.H{"message": "请先在旧站完成 QQ 群认证后再查询用量。"}})
+		return
+	}
 	if err != nil {
 		c.Status(http.StatusServiceUnavailable)
 		return
