@@ -125,3 +125,43 @@ describe('CC Switch model selection', () => {
     expect(screen.queryByRole('listbox')).not.toBeInTheDocument()
   })
 })
+
+it('preserves the Ptcrys endpoint and installs the current CNY usage query', async () => {
+  localStorage.setItem(
+    'status',
+    JSON.stringify({
+      server_address: 'https://console.example.invalid/v1/',
+      ptcrys_legacy_usage: true,
+    })
+  )
+  const openWindow = vi.spyOn(window, 'open').mockImplementation(() => null)
+  try {
+    renderDialog()
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('radio', { name: 'Codex' }))
+    const input = screen.getByRole('combobox', { name: 'Primary Model' })
+    await user.click(input)
+    await user.click(await screen.findByRole('option', { name: 'gpt-5.4' }))
+    await user.click(screen.getByRole('button', { name: 'Open CC Switch' }))
+    expect(openWindow).toHaveBeenCalledOnce()
+    const link = new URL(String(openWindow.mock.calls[0][0]))
+    expect(link.searchParams.get('endpoint')).toBe(
+      'https://console.example.invalid'
+    )
+    expect(link.searchParams.get('usageEnabled')).toBe('true')
+    const script = atob(link.searchParams.get('usageScript') || '')
+      .replace('{{baseUrl}}', 'https://console.example.invalid/v1/')
+      .replace('{{apiKey}}', 'sk-test-only')
+    const usage = Function(`return ${script}`)()
+    expect(usage.request.url).toBe('https://console.example.invalid/v1/usage')
+    expect(usage.request.headers.Authorization).toBe('Bearer sk-test-only')
+    expect(usage.extractor({ remaining: 12.12345678, unit: 'CNY' })).toEqual({
+      remaining: 12.12345678,
+      unit: 'CNY',
+      isValid: true,
+    })
+  } finally {
+    openWindow.mockRestore()
+    localStorage.removeItem('status')
+  }
+})

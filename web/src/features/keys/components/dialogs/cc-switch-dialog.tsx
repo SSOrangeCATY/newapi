@@ -55,17 +55,39 @@ const APP_CONFIGS = {
 
 type AppType = keyof typeof APP_CONFIGS
 
-function getServerAddress(): string {
+const PTCRYS_USAGE_SCRIPT = `({
+  request: {
+    url: "{{baseUrl}}".replace(/\\/+$/, "").replace(/\\/v1$/, "") + "/v1/usage",
+    method: "GET",
+    headers: {"Authorization":"Bearer {{apiKey}}"}
+  },
+  extractor: function(response) {
+    return {
+      isValid: response?.is_active ?? response?.isValid ?? true,
+      remaining: response?.remaining ?? response?.quota?.remaining ?? response?.balance,
+      unit: response?.unit ?? response?.quota?.unit ?? "CNY"
+    };
+  }
+})`
+
+function getServerSettings(): { address: string; ptcrysUsage: boolean } {
   try {
     const raw = localStorage.getItem('status')
     if (raw) {
       const status = JSON.parse(raw)
-      if (status.server_address) return status.server_address
+      return {
+        address:
+          typeof status?.server_address === 'string' &&
+          status.server_address.trim()
+            ? status.server_address.trim().replace(/\/+$/, '')
+            : window.location.origin,
+        ptcrysUsage: status?.ptcrys_legacy_usage === true,
+      }
     }
   } catch {
-    /* empty */
+    /* No cached configuration. */
   }
-  return window.location.origin
+  return { address: window.location.origin, ptcrysUsage: false }
 }
 
 function buildCCSwitchURL(
@@ -74,8 +96,12 @@ function buildCCSwitchURL(
   models: Record<string, string>,
   apiKey: string
 ): string {
-  const serverAddress = getServerAddress()
-  const endpoint = app === 'codex' ? `${serverAddress}/v1` : serverAddress
+  const { address: serverAddress, ptcrysUsage } = getServerSettings()
+  const endpoint = ptcrysUsage
+    ? serverAddress.replace(/\/v1$/, '')
+    : app === 'codex'
+      ? `${serverAddress}/v1`
+      : serverAddress
   const params = new URLSearchParams()
   params.set('resource', 'provider')
   params.set('app', app)
@@ -87,6 +113,11 @@ function buildCCSwitchURL(
   }
   params.set('homepage', serverAddress)
   params.set('enabled', 'true')
+  if (ptcrysUsage) {
+    params.set('usageEnabled', 'true')
+    params.set('usageScript', btoa(PTCRYS_USAGE_SCRIPT))
+    params.set('usageAutoInterval', '30')
+  }
   return `ccswitch://v1/import?${params.toString()}`
 }
 
