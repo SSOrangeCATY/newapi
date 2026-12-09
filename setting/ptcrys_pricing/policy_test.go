@@ -14,7 +14,7 @@ import (
 func TestPtcrysNominalScopedScheduleAndCache(t *testing.T) {
 	flat := `(len > 90000 ? tier("long", p*10+c*20+cr*1+cc*3+cc12h*6) : tier("base", p*5+c*10+cr*0.5+cc*1.5+cc12h*3))`
 	alternative := `tier("other", p*2+c*4+cr*1+cc*3+cc12h*6)`
-	raw, err := json.Marshal(Manifest{Schema: 1, Currency: "CNY", Scale: 100_000_000, SourceSHA256: strings.Repeat("1", 64), Groups: map[string]map[string]Rule{
+	raw, err := json.Marshal(Manifest{Schema: 1, Purpose: "replay_only", Currency: "CNY", Scale: 100_000_000, SourceSHA256: strings.Repeat("1", 64), Groups: map[string]map[string]Rule{
 		"ptretail-1": {"fixture": {Expr: flat, Timezone: "Asia/Shanghai", WeekdaysOnly: true, Periods: []Period{{Start: 9 * 3600, End: 10 * 3600, Expr: flat + " * 2"}}}},
 		"ptretail-2": {"fixture": {Expr: alternative}},
 	}})

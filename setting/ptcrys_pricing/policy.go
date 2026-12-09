@@ -43,6 +43,7 @@ type Rule struct {
 }
 type Manifest struct {
 	Schema       int                        `json:"schema"`
+	Purpose      string                     `json:"purpose"`
 	Currency     string                     `json:"currency"`
 	Scale        int64                      `json:"scale"`
 	SourceSHA256 string                     `json:"source_sha256"`
@@ -56,7 +57,7 @@ func Parse(raw []byte) (*Manifest, error) {
 	d := json.NewDecoder(bytes.NewReader(raw))
 	d.DisallowUnknownFields()
 	var m Manifest
-	if d.Decode(&m) != nil || d.Decode(new(any)) != io.EOF || m.Schema != 1 || m.Currency != "CNY" || m.Scale < 1 || m.Scale > 100_000_000 || !fingerprintRE.MatchString(m.SourceSHA256) || len(m.Groups) > 1024 {
+	if d.Decode(&m) != nil || d.Decode(new(any)) != io.EOF || m.Schema != 1 || (m.Purpose != "replay_only" && m.Purpose != "runtime") || m.Currency != "CNY" || m.Scale < 1 || m.Scale > 100_000_000 || !fingerprintRE.MatchString(m.SourceSHA256) || len(m.Groups) > 1024 {
 		return nil, ErrUnavailable
 	}
 	for n := m.Scale; n > 1; n /= 10 {
@@ -171,8 +172,10 @@ func LoadFromEnv() error {
 		return ErrUnavailable
 	}
 	configured, err := Parse(data)
-	if err != nil {
-		return err
+	if err != nil || configured.Purpose != "runtime" {
+		// A historical replay deliberately may contain incomplete components.
+		// Even with a valid digest it must not be mounted as active pricing.
+		return ErrUnavailable
 	}
 	active.Store(configured)
 	return nil
