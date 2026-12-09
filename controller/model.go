@@ -22,6 +22,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
+	"github.com/QuantumNous/new-api/setting/ptcrys_pricing"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/samber/lo"
@@ -268,6 +269,17 @@ func ListModels(c *gin.Context, modelType int) {
 		if modelLimitEnable {
 			matchingName := ratio_setting.RoutingMatchModelName(modelName)
 			if !tokenModelLimit[modelName] && !tokenModelLimit[matchingName] {
+				continue
+			}
+		}
+		if len(ownerGroups) == 1 {
+			common.OptionMapRWMutex.RLock()
+			scale := common.QuotaPerUnit
+			common.OptionMapRWMutex.RUnlock()
+			if _, managed, err := ptcrys_pricing.Lookup(ownerGroups[0], modelName, time.Now(), scale); managed {
+				if err == nil {
+					userModelNames = append(userModelNames, modelName)
+				}
 				continue
 			}
 		}
