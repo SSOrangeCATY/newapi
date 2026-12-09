@@ -343,6 +343,9 @@ func InitResources() error {
 		common.FatalLog(common.LogText("failed to initialize database: %s", err.Error()))
 		return err
 	}
+	if err = common.ValidateFinancialAuthority(); err != nil {
+		return err
+	}
 	// Before the loads below: a write made while they run is reloaded later.
 	service.ReadStartupSyncRevisions()
 	if err = authz.Init(model.DB); err != nil {

@@ -283,7 +283,7 @@ func GetTokenById(id int) (*Token, error) {
 }
 
 func GetTokenByKey(key string, fromDB bool) (token *Token, err error) {
-	if !fromDB && common.RedisEnabled {
+	if !fromDB && common.RedisEnabled && !common.FinancialPostgresAuthority() {
 		// Try Redis first
 		token, err := cacheGetTokenByKey(key)
 		if err == nil {
@@ -295,7 +295,7 @@ func GetTokenByKey(key string, fromDB bool) (token *Token, err error) {
 	if err = DB.Where(clause.Eq{Column: clause.Column{Name: "key"}, Value: key}).First(token).Error; err != nil {
 		return nil, err
 	}
-	if common.RedisEnabled {
+	if common.RedisEnabled && !common.FinancialPostgresAuthority() {
 		// 用数据库快照初始化或修复元数据，Lua 保留正在使用的额度计数。
 		// 初始化失败不影响本次读取。
 		if _, cacheErr := cacheInitToken(*token); cacheErr != nil {
@@ -392,7 +392,7 @@ func IncreaseTokenQuota(tokenId int, key string, quota int) (err error) {
 	if quota < 0 {
 		return errors.New("quota cannot be negative")
 	}
-	if common.RedisEnabled {
+	if common.RedisEnabled && !common.FinancialPostgresAuthority() {
 		gopool.Go(func() {
 			// 守卫式增量：哈希不存在时跳过，由下次读取从数据库水合，
 			// 绝不创建只有配额字段的残缺哈希。
@@ -423,7 +423,7 @@ func DecreaseTokenQuota(id int, key string, quota int) (err error) {
 	if quota < 0 {
 		return errors.New("quota cannot be negative")
 	}
-	if common.RedisEnabled {
+	if common.RedisEnabled && !common.FinancialPostgresAuthority() {
 		gopool.Go(func() {
 			if _, err := cacheApplyTokenQuotaDelta(id, key, int64(-quota)); err != nil {
 				common.SysLog(common.LogText("failed to decrease token quota: %s", err.Error()))

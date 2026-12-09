@@ -168,7 +168,7 @@ func TryReserveUserQuota(id int, quota int) (bool, error) {
 	if quota == 0 {
 		return true, nil
 	}
-	if !common.RedisEnabled {
+	if common.FinancialPostgresAuthority() || !common.RedisEnabled {
 		return reserveUserQuotaDB(id, quota)
 	}
 
@@ -209,7 +209,7 @@ func TryReserveTokenQuota(id int, key string, quota int, unlimited bool) (bool, 
 	if unlimited {
 		return true, DecreaseTokenQuota(id, key, quota)
 	}
-	if !common.RedisEnabled {
+	if common.FinancialPostgresAuthority() || !common.RedisEnabled {
 		return reserveTokenQuotaDB(id, quota)
 	}
 

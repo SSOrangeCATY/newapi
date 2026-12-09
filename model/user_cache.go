@@ -101,6 +101,15 @@ func GetUserCache(userId int) (*UserBase, error) {
 	// Try getting from Redis first
 	userCache, err := cacheGetUserBase(userId)
 	if err == nil {
+		if common.FinancialPostgresAuthority() {
+			// Keep the native signed Redis auth fence, but never use the
+			// balance inside the Redis hash for a financially fenced site.
+			quota, err := GetUserQuota(userId, true)
+			if err != nil {
+				return nil, err
+			}
+			userCache.Quota = quota
+		}
 		return userCache, nil
 	}
 
@@ -157,7 +166,7 @@ func cacheGetUserBase(userId int) (*UserBase, error) {
 // 通过守卫式 Lua 脚本执行：哈希不存在时直接跳过（下次读取会从数据库水合），
 // 不会像裸 HINCRBY 那样创建只含 Quota 字段的残缺哈希。
 func cacheIncrUserQuota(userId int, delta int64) error {
-	if !common.RedisEnabled {
+	if !common.RedisEnabled || common.FinancialPostgresAuthority() {
 		return nil
 	}
 	_, err := cacheApplyUserQuotaDelta(userId, delta)

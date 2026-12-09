@@ -1266,6 +1266,11 @@ func ValidateAccessToken(token string) (*User, error) {
 
 // GetUserQuota gets quota from Redis first, falls back to DB if needed
 func GetUserQuota(id int, fromDB bool) (quota int, err error) {
+	if common.FinancialPostgresAuthority() {
+		var wallet User
+		err = DB.Select("quota").Where("id = ?", id).First(&wallet).Error
+		return wallet.Quota, err
+	}
 	if !fromDB && common.RedisEnabled {
 		return getUserQuotaCache(id)
 	}
