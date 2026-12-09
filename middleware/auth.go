@@ -657,6 +657,12 @@ func TokenAuth() func(c *gin.Context) {
 		if err != nil {
 			return
 		}
+		release, err := service.AdmitRelayForTransfer(c, token.UserId)
+		if err != nil {
+			abortWithOpenAiMessage(c, http.StatusServiceUnavailable, "Account temporarily unavailable during transfer")
+			return
+		}
+		defer release()
 		c.Next()
 	}
 }
