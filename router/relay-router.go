@@ -17,6 +17,7 @@ func SetRelayRouter(router *gin.Engine) {
 	router.Use(middleware.DecompressRequestMiddleware())
 	router.Use(middleware.BodyStorageCleanup()) // 清理请求体存储
 	router.Use(middleware.StatsMiddleware())
+	router.HEAD("/__ptcrys-internal/legacy-read", middleware.TokenAuthReadOnly(), controller.LegacyArchiveAuthority)
 	// CC Switch configs imported from Sub2API already call this exact path.
 	router.GET("/v1/usage", middleware.RouteTag("relay"), middleware.TokenAuthReadOnly(), controller.PtcrysLegacyUsage)
 	// https://platform.openai.com/docs/api-reference/introduction
