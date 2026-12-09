@@ -280,8 +280,12 @@ func (t *TwoFA) ValidateTOTPAndUpdateUsage(code string) (bool, error) {
 		return false, fmt.Errorf("the account is locked, retry after %v", t.LockedUntil.Format("2006-01-02 15:04:05"))
 	}
 
-	// 验证TOTP码
-	if !common.ValidateTOTPCode(t.Secret, code) {
+	// A migrated factor is encrypted and bound to this exact user.
+	secret, err := t.secretForVerification()
+	if err != nil {
+		return false, err
+	}
+	if !common.ValidateTOTPCode(secret, code) {
 		// 增加失败次数
 		if err := t.IncrementFailedAttempts(); err != nil {
 			return false, err
