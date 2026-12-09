@@ -9,6 +9,7 @@ import (
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/bytedance/gopkg/util/gopool"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 type Token struct {
@@ -291,7 +292,7 @@ func GetTokenByKey(key string, fromDB bool) (token *Token, err error) {
 		// Don't return error - fall through to DB
 	}
 	token = &Token{}
-	if err = DB.Where(commonKeyCol+" = ?", key).First(token).Error; err != nil {
+	if err = DB.Where(clause.Eq{Column: clause.Column{Name: "key"}, Value: key}).First(token).Error; err != nil {
 		return nil, err
 	}
 	if common.RedisEnabled {
@@ -308,7 +309,7 @@ func GetTokenByKey(key string, fromDB bool) (token *Token, err error) {
 // be reinterpreted as an admin channel pin just because it has been revoked.
 func TokenKeyReserved(key string) (bool, error) {
 	var n int64
-	err := DB.Unscoped().Model(&Token{}).Where(commonKeyCol+" = ?", key).Limit(1).Count(&n).Error
+	err := DB.Unscoped().Model(&Token{}).Where(clause.Eq{Column: clause.Column{Name: "key"}, Value: key}).Limit(1).Count(&n).Error
 	return n > 0, err
 }
 
