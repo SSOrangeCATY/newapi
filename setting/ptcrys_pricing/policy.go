@@ -24,7 +24,7 @@ const Prefix = "ptretail-"
 const MaxManifest = 4 << 20
 
 var nameRE = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.:/-]{0,127}$`)
-var groupRE = regexp.MustCompile(`^ptretail-[1-9][0-9]{0,14}$`)
+var groupRE = regexp.MustCompile(`^pt(?:retail|sub)-[1-9][0-9]{0,14}$`)
 var fingerprintRE = regexp.MustCompile(`^[a-f0-9]{64}$`)
 var active atomic.Pointer[Manifest]
 var ErrUnavailable = errors.New("verified group pricing is unavailable for this request")
@@ -132,8 +132,12 @@ func (m *Manifest) Expression(group, model string, at time.Time, quotaPerUnit fl
 	return rule.Expr, true
 }
 
+func IsScoped(group string) bool {
+	return strings.HasPrefix(group, Prefix) || strings.HasPrefix(group, "ptsub-")
+}
+
 func Lookup(group, model string, at time.Time, scale float64) (expr string, managed bool, err error) {
-	if !strings.HasPrefix(group, Prefix) {
+	if !IsScoped(group) {
 		return "", false, nil
 	}
 	expr, ok := active.Load().Expression(group, model, at, scale)

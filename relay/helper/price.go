@@ -238,7 +238,7 @@ func ModelPriceHelper(c *gin.Context, info *relaycommon.RelayInfo, promptTokens 
 
 // ModelPriceHelperPerCall 按次/按量计费的 PriceHelper (MJ、Task)
 func ModelPriceHelperPerCall(c *gin.Context, info *relaycommon.RelayInfo) (hosttypes.PriceData, error) {
-	if strings.HasPrefix(info.UsingGroup, ptcrys_pricing.Prefix) {
+	if ptcrys_pricing.IsScoped(info.UsingGroup) {
 		return hosttypes.PriceData{}, ptcrys_pricing.ErrUnavailable
 	}
 	groupRatioInfo := HandleGroupRatio(c, info)

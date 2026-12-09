@@ -109,6 +109,47 @@ func usageWalletShape(token *model.Token, available int64, places int32, now tim
 	return r, nil
 }
 
+func legacySubscriptionUsageShape(token *model.Token, ent *model.LegacyEntitlement, places int32, now time.Time) (gin.H, error) {
+	status, valid := usageStatus(token, now)
+	if !valid {
+		return nil, errUsageKeyNotAuthorized
+	}
+	r := gin.H{"mode": "unrestricted", "isValid": true, "status": status, "unit": "CNY", "planName": token.Group}
+	if ent == nil || !ent.ActiveAt(now) {
+		return r, nil
+	} // no wallet or guessed balance on absent plan
+	ent.ProjectWindows(now, false)
+	b := gin.H{"starts_at": ent.StartsAt, "expires_at": ent.ExpiresAt}
+	var min *int64
+	for _, w := range []struct {
+		name         string
+		start, reset *time.Time
+		used         int64
+		limit        *int64
+	}{
+		{"daily", ent.DailyStart, ent.DailyResetAt(), ent.DailyUsed, ent.DailyLimit},
+		{"weekly", ent.WeeklyStart, ent.WeeklyResetAt(), ent.WeeklyUsed, ent.WeeklyLimit},
+		{"monthly", ent.MonthlyStart, ent.MonthlyResetAt(), ent.MonthlyUsed, ent.MonthlyLimit},
+	} {
+		b[w.name+"_window_start"] = w.start
+		b[w.name+"_reset_at"] = w.reset
+		b[w.name+"_usage_usd"] = usageMoney(decimal.NewFromInt(w.used), places) // existing Sub2API field contract (nominal units)
+		b[w.name+"_limit_usd"] = nil
+		if w.limit != nil {
+			b[w.name+"_limit_usd"] = usageMoney(decimal.NewFromInt(*w.limit), places)
+			remaining := max(*w.limit-w.used, 0)
+			if min == nil || remaining < *min {
+				min = &remaining
+			}
+		}
+	}
+	if min != nil {
+		r["remaining"] = usageMoney(decimal.NewFromInt(*min), places)
+	}
+	r["subscription"] = b
+	return r, nil
+}
+
 func usageTimeRange(c *gin.Context, now time.Time) (location *time.Location, dayStart, lookback, until, modelStart, modelEnd time.Time, err error) {
 	location, err = time.LoadLocation("Asia/Shanghai")
 	if location == nil {
@@ -279,6 +320,17 @@ func PtcrysLegacyUsage(c *gin.Context) {
 		}
 		if user.Status != common.UserStatusEnabled {
 			return errUsageKeyNotAuthorized
+		}
+		if token.UnlimitedQuota && model.IsLegacySubscriptionGroup(token.Group) {
+			if !model.LegacySubscriptionWindowsEnabled() {
+				return errUsageUnsupportedPlan
+			}
+			ent, e := model.LegacyEntitlementByGroup(tx, uid, token.Group)
+			if e != nil && !errors.Is(e, gorm.ErrRecordNotFound) {
+				return e
+			}
+			r, err = legacySubscriptionUsageShape(&token, ent, places, now)
+			return err
 		}
 		var subscriptions int64
 		if token.UnlimitedQuota && token.AllowUserQuotaQuery {

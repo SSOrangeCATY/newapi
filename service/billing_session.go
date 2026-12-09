@@ -52,6 +52,11 @@ func (s *BillingSession) Settle(actualQuota int) error {
 	}
 	delta := actualQuota - s.preConsumedQuota
 	if delta == 0 {
+		if legacy, ok := s.funding.(*LegacyWindowSubscriptionFunding); ok {
+			if err := legacy.Settle(0); err != nil {
+				return err
+			}
+		}
 		s.settled = true
 		return nil
 	}
@@ -149,6 +154,9 @@ func (s *BillingSession) needsRefundLocked() bool {
 	if sub, ok := s.funding.(*SubscriptionFunding); ok && sub.preConsumed > 0 {
 		return true
 	}
+	if legacy, ok := s.funding.(*LegacyWindowSubscriptionFunding); ok && legacy.admitted {
+		return true
+	}
 	return false
 }
 
@@ -237,6 +245,17 @@ func (s *BillingSession) preConsume(c *gin.Context, quota int) *types.NewAPIErro
 			}
 			s.tokenConsumed = 0
 		}
+		if _, legacy := s.funding.(*LegacyWindowSubscriptionFunding); legacy {
+			status := http.StatusServiceUnavailable
+			if errors.Is(err, model.ErrLegacySubscriptionExhausted) {
+				status = http.StatusTooManyRequests
+			} else if errors.Is(err, model.ErrLegacySubscriptionUnavailable) && model.LegacySubscriptionWindowsEnabled() {
+				status = http.StatusForbidden
+			} else if errors.Is(err, model.ErrLegacySubscriptionReplay) {
+				status = http.StatusConflict
+			}
+			return types.NewErrorWithStatusCode(errors.New("Legacy subscription does not allow this request"), types.ErrorCodeInsufficientUserQuota, status, types.ErrOptionWithSkipRetry(), types.ErrOptionWithNoRecordErrorLog())
+		}
 		// TODO: model 层应定义哨兵错误（如 ErrNoActiveSubscription），用 errors.Is 替代字符串匹配
 		if errors.Is(err, ErrInsufficientWalletQuota) {
 			userQuota, quotaErr := model.GetUserQuota(s.relayInfo.UserId, false)
@@ -286,6 +305,8 @@ func (s *BillingSession) reserveFunding(delta int, requireAvailableQuota bool) e
 		}
 		funding.consumed += delta
 		return nil
+	case *LegacyWindowSubscriptionFunding:
+		return funding.adjust(delta)
 	case *SubscriptionFunding:
 		if err := model.PostConsumeUserSubscriptionDelta(funding.subscriptionId, int64(delta)); err != nil {
 			return types.NewErrorWithStatusCode(
@@ -309,6 +330,10 @@ func (s *BillingSession) rollbackFundingReserve(delta int) {
 			common.SysLog(common.LogText("error rolling back wallet funding reserve: %s", err.Error()))
 		} else {
 			funding.consumed -= delta
+		}
+	case *LegacyWindowSubscriptionFunding:
+		if err := funding.adjust(-delta); err != nil {
+			common.SysError(common.LogText("failed to roll back legacy subscription reservation"))
 		}
 	case *SubscriptionFunding:
 		if err := model.PostConsumeUserSubscriptionDelta(funding.subscriptionId, -int64(delta)); err != nil {
@@ -391,6 +416,20 @@ func (s *BillingSession) syncRelayInfo() {
 func NewBillingSession(c *gin.Context, relayInfo *relaycommon.RelayInfo, preConsumedQuota int) (*BillingSession, *types.NewAPIError) {
 	if relayInfo == nil {
 		return nil, types.NewError(fmt.Errorf("relayInfo is nil"), types.ErrorCodeInvalidRequest, types.ErrOptionWithSkipRetry())
+	}
+
+	if model.IsLegacySubscriptionGroup(relayInfo.UsingGroup) {
+		// Explicit group entitlement takes precedence even when this same
+		// account picked wallet-first for native New API groups.
+		if !model.LegacySubscriptionWindowsEnabled() {
+			return nil, types.NewErrorWithStatusCode(model.ErrLegacySubscriptionUnavailable, types.ErrorCodeInsufficientUserQuota, http.StatusServiceUnavailable, types.ErrOptionWithSkipRetry())
+		}
+		key := relayInfo.RequestId
+		session := &BillingSession{relayInfo: relayInfo, lang: i18n.StatedLang(c), funding: &LegacyWindowSubscriptionFunding{userID: relayInfo.UserId, group: relayInfo.UsingGroup, key: key}}
+		if err := session.preConsume(c, preConsumedQuota); err != nil {
+			return nil, err
+		}
+		return session, nil
 	}
 
 	pref := common.NormalizeBillingPreference(relayInfo.UserSetting.BillingPreference)

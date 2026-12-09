@@ -652,7 +652,7 @@ func TokenAuth() func(c *gin.Context) {
 			}
 			userGroup = tokenGroup
 		}
-		if strings.HasPrefix(userGroup, ptcrys_pricing.Prefix) || strings.HasPrefix(userCache.Group, ptcrys_pricing.Prefix) {
+		if ptcrys_pricing.IsScoped(userGroup) || ptcrys_pricing.IsScoped(userCache.Group) {
 			method, path := c.Request.Method, c.Request.URL.Path
 			if userGroup == "auto" || !((method == http.MethodPost && (path == "/v1/chat/completions" || path == "/v1/responses")) || (method == http.MethodGet && path == "/v1/models")) {
 				abortWithOpenAiMessage(c, http.StatusServiceUnavailable, "Endpoint has no verified group pricing")
