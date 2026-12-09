@@ -59,11 +59,17 @@ func GroupRatioFollowSave(c *gin.Context) {
 		return
 	}
 	row, err := service.SaveGroupRatioFollow(c.Request.Context(), c.Param("group"), input)
+	if err == nil {
+		recordManageAudit(c, "option.group_ratio_follow_save", map[string]any{"group": row.GroupName, "mode": row.Mode, "effective": row.Effective, "paused": row.Paused, "revision": row.Revision})
+	}
 	groupRatioFollowWrite(c, row, err)
 }
 
 func GroupRatioFollowSync(c *gin.Context) {
 	row, err := service.SyncGroupRatioFollow(c.Request.Context(), c.Param("group"), false)
+	if err == nil {
+		recordManageAudit(c, "option.group_ratio_follow_sync", map[string]any{"group": row.GroupName, "effective": row.Effective, "upstream_ok": row.LastError == "", "revision": row.Revision})
+	}
 	groupRatioFollowWrite(c, row, err)
 }
 
