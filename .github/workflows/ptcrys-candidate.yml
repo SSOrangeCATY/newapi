@@ -1,0 +1,72 @@
+name: Ptcrys candidate image
+
+on:
+  workflow_dispatch:
+    inputs:
+      reviewed_revision:
+        description: 'Exact 40-character candidate Git commit (must match this ref)'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ptcrys-candidate-${{ github.sha }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.repository == 'SSOrangeCATY/newapi' && github.ref == 'refs/heads/feature/ptcrys-migration'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE: ghcr.io/ssorangecaty/newapi
+      REVIEWED_REVISION: ${{ inputs.reviewed_revision }}
+    steps:
+      - name: Verify selected revision
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$REVIEWED_REVISION" =~ ^[0-9a-f]{40}$ && "$REVIEWED_REVISION" == "$GITHUB_SHA" ]]
+      - name: Check out exact revision
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Build and publish an amd64 candidate
+        shell: bash
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          version="$(tr -d '\r\n' < VERSION)-ptcrys.${GITHUB_SHA:0:12}"
+          printf '%s\n' "$version" > VERSION
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          unset GHCR_TOKEN
+          trap 'docker logout ghcr.io >/dev/null' EXIT
+          docker buildx create --name ptcrys --driver docker-container --use
+          docker buildx build \
+            --platform linux/amd64 --provenance=mode=min --sbom=true \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --label "org.opencontainers.image.version=$version" \
+            --tag "$IMAGE:candidate-$GITHUB_SHA" \
+            --metadata-file "$RUNNER_TEMP/ptcrys-image.json" --push .
+          digest=$(jq -er '."containerimage.digest"' "$RUNNER_TEMP/ptcrys-image.json")
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          manifest=$(docker buildx imagetools inspect --raw "$IMAGE@$digest" | jq -er '[.manifests[] | select(.platform.os=="linux" and .platform.architecture=="amd64")] | if length==1 then .[0].digest else error("ambiguous amd64 manifest") end')
+          [[ "$manifest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          docker pull --platform linux/amd64 "$IMAGE@$manifest"
+          revision=$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$IMAGE@$manifest")
+          test "$revision" = "$GITHUB_SHA"
+          {
+            printf '### Candidate only — not authorized for production\n\n'
+            printf -- '- Git revision: `%s`\n' "$revision"
+            printf -- '- OCI index: `%s@%s`\n' "$IMAGE" "$digest"
+            printf -- '- linux/amd64 manifest: `%s@%s`\n' "$IMAGE" "$manifest"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
