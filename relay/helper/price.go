@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
@@ -18,6 +19,7 @@ import (
 	"github.com/QuantumNous/new-api/setting/billing_setting"
 	"github.com/QuantumNous/new-api/setting/model_setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
+	"github.com/QuantumNous/new-api/setting/ptcrys_pricing"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	hostreasoning "github.com/QuantumNous/new-api/setting/reasoning"
 	hosttypes "github.com/QuantumNous/new-api/types"
@@ -47,6 +49,21 @@ func HandleGroupRatio(ctx *gin.Context, relayInfo *relaycommon.RelayInfo) hostty
 		relayInfo.UsingGroup = autoGroup.(string)
 	}
 
+	// Price helpers can run more than once on the same request (e.g.
+	// Responses conversion). Never re-read a group changed during that request.
+	type ratioKey struct{ owner, route string }
+	const snapshotKey = "ptcrys.group-ratio-snapshot"
+	cached, _ := ctx.Get(snapshotKey)
+	snapshots, _ := cached.(map[ratioKey]hosttypes.GroupRatioInfo)
+	if snapshots == nil {
+		snapshots = make(map[ratioKey]hosttypes.GroupRatioInfo)
+		ctx.Set(snapshotKey, snapshots)
+	}
+	key := ratioKey{relayInfo.UserGroup, relayInfo.UsingGroup}
+	if previous, ok := snapshots[key]; ok {
+		return previous
+	}
+
 	// check user group special ratio
 	userGroupRatio, ok := ratio_setting.GetGroupGroupRatio(relayInfo.UserGroup, relayInfo.UsingGroup)
 	if ok {
@@ -59,6 +76,7 @@ func HandleGroupRatio(ctx *gin.Context, relayInfo *relaycommon.RelayInfo) hostty
 		groupRatioInfo.GroupRatio = ratio_setting.GetGroupRatio(relayInfo.UsingGroup)
 	}
 
+	snapshots[key] = groupRatioInfo
 	return groupRatioInfo
 }
 
@@ -72,6 +90,21 @@ func ModelPriceHelper(c *gin.Context, info *relaycommon.RelayInfo, promptTokens 
 	modelPrice, usePrice := ratio_setting.GetModelPrice(billingModelName, false)
 
 	groupRatioInfo := HandleGroupRatio(c, info)
+
+	protocol := ptcrys_pricing.ProtocolOpenAIText
+	if info.RelayFormat == types.RelayFormatClaude {
+		protocol = ptcrys_pricing.ProtocolAnthropicMessages
+	}
+	if scoped, managed, err := ptcrys_pricing.LookupForProtocol(info.UsingGroup, info.GetOriginModelName(), info.StartTime, common.QuotaPerUnit, protocol); managed {
+		if err != nil {
+			return hosttypes.PriceData{}, err
+		}
+		if (protocol == ptcrys_pricing.ProtocolAnthropicMessages && common.GetContextKeyInt(c, constant.ContextKeyChannelType) != constant.ChannelTypeAnthropic) ||
+			!ptcrysScopedTextRequest(info) {
+			return hosttypes.PriceData{}, ptcrys_pricing.ErrUnavailable
+		}
+		return modelPriceHelperTieredExpr(c, info, info.GetOriginModelName(), promptTokens, groupRatioInfo, scoped)
+	}
 
 	// Check if this model uses tiered_expr billing
 	if billing_setting.GetBillingMode(billingModelName) == billing_setting.BillingModeTieredExpr {
@@ -211,6 +244,9 @@ func ModelPriceHelper(c *gin.Context, info *relaycommon.RelayInfo, promptTokens 
 
 // ModelPriceHelperPerCall 按次/按量计费的 PriceHelper (MJ、Task)
 func ModelPriceHelperPerCall(c *gin.Context, info *relaycommon.RelayInfo) (hosttypes.PriceData, error) {
+	if ptcrys_pricing.IsScoped(info.UsingGroup) {
+		return hosttypes.PriceData{}, ptcrys_pricing.ErrUnavailable
+	}
 	groupRatioInfo := HandleGroupRatio(c, info)
 
 	modelPrice, success := ratio_setting.GetModelPrice(info.OriginModelName, true)
@@ -341,11 +377,178 @@ func resolveBillingModelName(origin string) string {
 	return matched
 }
 
+// Scope is intentionally narrower than a general OpenAI channel. Media,
+// premium service tiers and provider-managed extras still need their own cards.
+func ptcrysScopedTextRequest(info *relaycommon.RelayInfo) bool {
+	if info.RelayFormat == types.RelayFormatClaude {
+		r, ok := info.Request.(*dto.ClaudeRequest)
+		return ok && ptcrysScopedClaudeText(r)
+	}
+	if info.RelayFormat != types.RelayFormatOpenAI && info.RelayFormat != types.RelayFormatOpenAIResponses {
+		return false
+	}
+	allowedTier := func(value string) bool { return value == "" || value == "default" || value == "standard" }
+	allowedTools := func(tools []dto.ToolCallRequest) bool {
+		for _, tool := range tools {
+			if tool.Type != "function" {
+				return false
+			}
+		}
+		return true
+	}
+	if info.Request == nil {
+		return false
+	}
+	if len(info.Request.GetTokenCountMeta().Files) != 0 {
+		return false
+	}
+	switch r := info.Request.(type) {
+	case *dto.GeneralOpenAIRequest:
+		modal := strings.TrimSpace(string(r.Modalities))
+		var tier string
+		if len(r.ServiceTier) > 0 && common.Unmarshal(r.ServiceTier, &tier) != nil {
+			return false
+		}
+		return allowedTier(tier) && (modal == "" || modal == "null" || modal == `["text"]`) && len(r.Audio) == 0 && len(r.SearchParameters) == 0 && r.WebSearchOptions == nil && len(r.ImageConfig) == 0 && allowedTools(r.Tools)
+	case *dto.OpenAIResponsesRequest:
+		if !allowedTier(r.ServiceTier) {
+			return false
+		}
+		if raw := strings.TrimSpace(string(r.Tools)); raw != "" && raw != "null" {
+			tools := r.GetToolsMap()
+			if tools == nil {
+				return false
+			}
+			for _, tool := range tools {
+				if tool["type"] != "function" {
+					return false
+				}
+			}
+		}
+		for _, input := range r.ParseInput() {
+			if input.Type == "input_image" || input.Type == "input_file" || input.Type == "input_audio" {
+				return false
+			}
+		}
+		return true
+	default:
+		return false
+	}
+}
+
+// ptcrysScopedClaudeText admits the explicit native text/token priced scope.
+// Provider-managed tools, media, alternate tiers and protocol extensions must
+// not inherit an ordinary text quote. Existing non-managed groups are unchanged.
+func ptcrysScopedClaudeText(r *dto.ClaudeRequest) bool {
+	if r == nil || r.MaxTokens == nil || *r.MaxTokens == 0 || len(r.Messages) == 0 ||
+		r.Prompt != "" || r.InferenceGeo != "" || r.MaxTokensToSample != nil ||
+		(r.ServiceTier != "" && r.ServiceTier != "standard_only") || r.ToolChoice != nil ||
+		r.Thinking != nil || len(r.Safeguards)+len(r.ContextManagement)+len(r.OutputConfig)+len(r.OutputFormat)+
+		len(r.Container)+len(r.McpServers)+len(r.ChatTemplateKwargs)+len(r.Speed) != 0 {
+		return false
+	}
+	if r.Tools != nil {
+		tools, err := common.Marshal(r.Tools)
+		if err != nil || strings.TrimSpace(string(tools)) != "[]" {
+			return false
+		}
+	}
+	if len(r.CacheControl) != 0 {
+		var cache any
+		if common.Unmarshal(r.CacheControl, &cache) != nil || !ptcrysClaudeCacheControl(cache) {
+			return false
+		}
+	}
+	if r.System != nil && !ptcrysClaudeTextContent(r.System) {
+		return false
+	}
+	for _, m := range r.Messages {
+		if (m.Role != "user" && m.Role != "assistant") || len(m.OutputConfig) != 0 || !ptcrysClaudeTextContent(m.Content) {
+			return false
+		}
+	}
+	return true
+}
+
+func ptcrysClaudeTextContent(content any) bool {
+	switch blocks := content.(type) {
+	case string:
+		return true
+	case []any:
+		if len(blocks) == 0 {
+			return false
+		}
+		for _, b := range blocks {
+			block, ok := b.(map[string]any)
+			if !ok || block["type"] != "text" {
+				return false
+			}
+			if _, ok := block["text"].(string); !ok {
+				return false
+			}
+			for k, v := range block {
+				switch k {
+				case "type", "text":
+				case "cache_control":
+					if !ptcrysClaudeCacheControl(v) {
+						return false
+					}
+				default:
+					return false
+				}
+			}
+		}
+		return true
+	default:
+		return false
+	}
+}
+
+func ptcrysClaudeCacheControl(value any) bool {
+	cache, ok := value.(map[string]any)
+	if !ok || cache["type"] != "ephemeral" {
+		return false
+	}
+	for key, val := range cache {
+		if key == "type" {
+			continue
+		}
+		if ttl, ok := val.(string); key != "ttl" || !ok || (ttl != "5m" && ttl != "1h") {
+			return false
+		}
+	}
+	return true
+}
+
+// PtcrysScopedClaudeWire validates the final typed Messages payload again after
+// conversion and parameter overrides. This prevents injected paid dimensions
+// from inheriting a quote approved for native text and prompt caching.
+func PtcrysScopedClaudeWire(body []byte) bool {
+	var fields map[string]any
+	if common.Unmarshal(body, &fields) != nil {
+		return false
+	}
+	for key := range fields {
+		switch key {
+		case "model", "system", "messages", "cache_control", "max_tokens", "stop_sequences",
+			"temperature", "top_p", "top_k", "stream", "metadata", "service_tier", "tools":
+		default:
+			return false
+		}
+	}
+	var request dto.ClaudeRequest
+	return common.Unmarshal(body, &request) == nil && ptcrysScopedClaudeText(&request)
+}
+
 func modelPriceHelperTiered(c *gin.Context, info *relaycommon.RelayInfo, billingModelName string, promptTokens int, groupRatioInfo hosttypes.GroupRatioInfo) (hosttypes.PriceData, error) {
 	exprStr, ok := billing_setting.GetBillingExpr(billingModelName)
 	if !ok {
 		return hosttypes.PriceData{}, fmt.Errorf("model %s is configured as tiered_expr but has no billing expression", billingModelName)
 	}
+	return modelPriceHelperTieredExpr(c, info, billingModelName, promptTokens, groupRatioInfo, exprStr)
+}
+
+func modelPriceHelperTieredExpr(c *gin.Context, info *relaycommon.RelayInfo, billingModelName string, promptTokens int, groupRatioInfo hosttypes.GroupRatioInfo, exprStr string) (hosttypes.PriceData, error) {
 	exprHash := billingexpr.ExprHashString(exprStr)
 	usedVars := billingexpr.UsedVarsByHash(exprStr, exprHash)
 	if usedVars["u"] {

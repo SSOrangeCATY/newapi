@@ -665,3 +665,35 @@ func TestApplyWebSocketSubprotocolAuthorizationReadsRepeatedHeaders(t *testing.T
 	assert.True(t, applyWebSocketSubprotocolAuthorization(header))
 	assert.Equal(t, "Bearer sk-later-field", header.Get("Authorization"))
 }
+
+func TestTokenAuthKeepsImportedHyphenatedKeyWhole(t *testing.T) {
+	setupDashboardAuthMiddlewareTest(t)
+	require.NoError(t, i18n.Init())
+	require.NoError(t, model.DB.AutoMigrate(&model.Token{}))
+	user := createMiddlewarePATUser(t, "migrated-user", "not-a-relay-key")
+	require.NoError(t, model.DB.Create(&model.Token{UserId: user.Id, Key: "legacy-key-with-hyphens", Name: "migrated", UnlimitedQuota: true, ExpiredTime: -1}).Error)
+	router := gin.New()
+	for _, endpoint := range []struct {
+		name string
+		auth gin.HandlerFunc
+	}{{"/relay", TokenAuth()}, {"/usage", TokenAuthReadOnly()}} {
+		router.GET(endpoint.name, endpoint.auth, func(c *gin.Context) {
+			assert.Equal(t, user.Id, c.GetInt("id"))
+			c.Status(http.StatusNoContent)
+		})
+		for _, trial := range []struct {
+			key  string
+			want int
+		}{
+			{"sk-legacy-key-with-hyphens", http.StatusNoContent},
+			{"sk-legacy", http.StatusUnauthorized},
+			{"sk-legacy-key-with-hyphens-17", http.StatusUnauthorized},
+		} {
+			req := httptest.NewRequest(http.MethodGet, endpoint.name, nil)
+			req.Header.Set("Authorization", "Bearer "+trial.key)
+			res := httptest.NewRecorder()
+			router.ServeHTTP(res, req)
+			assert.Equal(t, trial.want, res.Code)
+		}
+	}
+}

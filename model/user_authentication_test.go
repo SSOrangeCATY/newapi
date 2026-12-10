@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"net"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -387,4 +388,39 @@ func assertUserAuthVersion(t *testing.T, userID int, expected int64) {
 	var version int64
 	require.NoError(t, DB.Model(&User{}).Where("id = ?", userID).Select("auth_version").Scan(&version).Error)
 	assert.Equal(t, expected, version)
+}
+
+func TestImportedTOTPIsBoundToDestinationUser(t *testing.T) {
+	original := common.CryptoSecret
+	common.CryptoSecret = strings.Repeat("fixture-key-", 4)
+	t.Cleanup(func() { common.CryptoSecret = original })
+	const seed = "JBSWY3DPEHPK3PXP"
+	const owner = 3201
+	gcm, err := importedTOTPCipher()
+	require.NoError(t, err)
+	nonce := make([]byte, gcm.NonceSize())
+	blob := gcm.Seal(nonce, nonce, []byte(seed), importedTOTPAAD(owner))
+	wrapped := importedTOTPPrefix + base64.RawURLEncoding.EncodeToString(blob)
+	factor := &TwoFA{UserId: owner, Secret: wrapped, IsEnabled: true}
+	decoded, err := factor.secretForVerification()
+	require.NoError(t, err)
+	assert.Equal(t, seed, decoded)
+	factor.UserId++
+	_, err = factor.secretForVerification()
+	require.ErrorIs(t, err, errImportedTOTPUnavailable)
+	factor.UserId = owner
+	factor.Secret = wrapped + "!"
+	_, err = factor.secretForVerification()
+	require.ErrorIs(t, err, errImportedTOTPUnavailable)
+	factor.Secret = "ptcrys-totp-v2:" + base64.RawURLEncoding.EncodeToString(blob)
+	_, err = factor.secretForVerification()
+	require.ErrorIs(t, err, errImportedTOTPUnavailable)
+	factor.Secret = wrapped
+	common.CryptoSecret = strings.Repeat("wrong-key-", 5)
+	_, err = factor.secretForVerification()
+	require.ErrorIs(t, err, errImportedTOTPUnavailable)
+	factor.Secret = seed
+	decoded, err = factor.secretForVerification()
+	require.NoError(t, err)
+	assert.Equal(t, seed, decoded)
 }

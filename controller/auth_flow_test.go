@@ -1166,3 +1166,54 @@ func TestOAuthRegistrationPersistsInviter(t *testing.T) {
 		})
 	}
 }
+
+func TestImportedGitHubNumericSubjectKeepsExactlyOneAccount(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		status    int
+		deleted   bool
+		wantLogin bool
+	}{
+		{"active", common.UserStatusEnabled, false, true},
+		{"disabled", common.UserStatusDisabled, false, false},
+		{"removed", common.UserStatusEnabled, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setupSecurityEnrollmentTest(t)
+			prev := common.RegisterEnabled
+			common.RegisterEnabled = true
+			t.Cleanup(func() { common.RegisterEnabled = prev })
+			existing := &model.User{Username: "projected-github", Email: "fixture@example.invalid", Role: common.RoleCommonUser,
+				Status: tc.status, Group: "default", AffCode: "projected-github", AuthVersion: 1, GitHubId: "3312701"}
+			require.NoError(t, model.DB.Create(existing).Error)
+			if tc.deleted {
+				require.NoError(t, model.DB.Delete(existing).Error)
+			}
+			var before int64
+			require.NoError(t, model.DB.Unscoped().Model(&model.User{}).Count(&before).Error)
+			provider := &legacyGitHubOAuthProvider{providerUserID: "3312701", legacyID: "different-current-login"}
+			r := legacyGitHubOAuthLogin(t, provider)
+			var response struct {
+				Success bool `json:"success"`
+				Data    struct {
+					User struct {
+						Id int `json:"id"`
+					} `json:"user"`
+					Access string `json:"access_token"`
+				} `json:"data"`
+			}
+			require.NoError(t, common.Unmarshal(r.Body.Bytes(), &response))
+			assert.Equal(t, tc.wantLogin, response.Success)
+			if tc.wantLogin {
+				assert.Equal(t, existing.Id, response.Data.User.Id)
+				assert.NotEmpty(t, response.Data.Access)
+			} else {
+				assert.Empty(t, response.Data.Access)
+			}
+			var after int64
+			require.NoError(t, model.DB.Unscoped().Model(&model.User{}).Count(&after).Error)
+			assert.Equal(t, before, after)
+			assert.Zero(t, provider.verifiedEmailCalls)
+		})
+	}
+}

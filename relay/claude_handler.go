@@ -16,6 +16,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/model_setting"
+	"github.com/QuantumNous/new-api/setting/ptcrys_pricing"
 
 	"github.com/gin-gonic/gin"
 )
@@ -23,6 +24,13 @@ import (
 func ClaudeHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types.NewAPIError) {
 
 	info.InitChannelMeta(c)
+	managed := ptcrys_pricing.IsScoped(info.UsingGroup)
+	if managed && (info.ChannelType != constant.ChannelTypeAnthropic || info.IsClaudeBetaQuery || info.ChannelOtherSettings.ClaudeBetaQuery ||
+		len(info.HeadersOverride) != 0 || len(c.Request.Header.Values("Anthropic-Beta")) != 0 ||
+		model_setting.GetGlobalSettings().PassThroughRequestEnabled || info.ChannelSetting.PassThroughBodyEnabled ||
+		service.ShouldChatCompletionsUseResponsesGlobal(info.ChannelId, info.ChannelType, info.OriginModelName)) {
+		return types.NewErrorWithStatusCode(ptcrys_pricing.ErrUnavailable, types.ErrorCodeModelPriceError, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+	}
 
 	claudeReq, ok := info.Request.(*dto.ClaudeRequest)
 
@@ -125,6 +133,10 @@ func ClaudeHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 		}
 		if newAPIError = requestplugin.Egress(c, info, jsonData); newAPIError != nil {
 			return newAPIError
+		}
+		if managed && (!helper.PtcrysScopedClaudeWire(jsonData) || len(info.RuntimeHeadersOverride) != 0 ||
+			len(c.Request.Header.Values("Anthropic-Beta")) != 0) {
+			return types.NewErrorWithStatusCode(ptcrys_pricing.ErrUnavailable, types.ErrorCodeModelPriceError, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
 		}
 
 		logger.LogDebug(c, "requestBody: %s", jsonData)

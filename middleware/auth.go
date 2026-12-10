@@ -17,6 +17,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/service/authz"
+	"github.com/QuantumNous/new-api/setting/ptcrys_pricing"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 
 	"github.com/gin-gonic/gin"
@@ -468,8 +469,6 @@ func TokenAuthReadOnly() func(c *gin.Context) {
 			key = strings.TrimSpace(key[7:])
 		}
 		key = strings.TrimPrefix(key, "sk-")
-		parts := strings.Split(key, "-")
-		key = parts[0]
 
 		token, err := model.GetTokenByKey(key, false)
 		if err != nil {
@@ -567,15 +566,21 @@ func TokenAuth() func(c *gin.Context) {
 			if strings.HasPrefix(key, "Bearer ") || strings.HasPrefix(key, "bearer ") {
 				key = strings.TrimSpace(key[7:])
 			}
-			key = strings.TrimPrefix(key, "sk-")
-			parts = strings.Split(key, "-")
-			key = parts[0]
-		} else {
-			key = strings.TrimPrefix(key, "sk-")
-			parts = strings.Split(key, "-")
-			key = parts[0]
 		}
+		key = strings.TrimPrefix(key, "sk-")
 		token, err := model.ValidateUserToken(key)
+		if token == nil && errors.Is(err, model.ErrTokenInvalid) {
+			base, channel, ok := strings.Cut(key, "-")
+			if _, parseErr := strconv.ParseUint(channel, 10, 31); ok && parseErr == nil {
+				reserved, reserveErr := model.TokenKeyReserved(key)
+				if reserveErr != nil {
+					err = model.ErrDatabase
+				} else if !reserved {
+					token, err = model.ValidateUserToken(base)
+					parts = []string{base, channel}
+				}
+			}
+		}
 		if token != nil {
 			id := c.GetInt("id")
 			if id == 0 {
@@ -647,12 +652,28 @@ func TokenAuth() func(c *gin.Context) {
 			}
 			userGroup = tokenGroup
 		}
+		if ptcrys_pricing.IsScoped(userGroup) || ptcrys_pricing.IsScoped(userCache.Group) {
+			if !ptcrys_pricing.AllowEndpoint(userGroup, c.Request.Method, c.Request.URL.Path) {
+				abortWithOpenAiMessage(c, http.StatusServiceUnavailable, "Endpoint has no verified group pricing")
+				return
+			}
+		}
 		common.SetContextKey(c, constant.ContextKeyUsingGroup, userGroup)
 
 		err = SetupContextForToken(c, token, parts...)
 		if err != nil {
 			return
 		}
+		release, err := service.AdmitRelayForTransfer(c, token.UserId)
+		if errors.Is(err, service.ErrLegacyQQVerificationRequired) {
+			abortWithOpenAiMessage(c, http.StatusForbidden, "请先在旧站完成 QQ 群认证后再使用 API。", types.ErrorCodeAccessDenied)
+			return
+		}
+		if err != nil {
+			abortWithOpenAiMessage(c, http.StatusServiceUnavailable, "Account temporarily unavailable during transfer")
+			return
+		}
+		defer release()
 		c.Next()
 	}
 }
