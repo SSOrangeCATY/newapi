@@ -81,3 +81,34 @@ func TestPtcrysProtocolKeepsNativeClaudeCacheDistinct(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, ProtocolOpenAIText, legacy.Groups["ptretail-4"]["fixture"].Protocol)
 }
+
+func TestPtcrysScopedEndpointAdmission(t *testing.T) {
+	m := &Manifest{Groups: map[string]map[string]Rule{
+		"ptretail-1": {"fable": {Protocol: ProtocolAnthropicMessages}},
+		"ptretail-2": {"chat": {Protocol: ProtocolOpenAIText}},
+		"ptsub-3":    {"fable": {Protocol: ProtocolAnthropicMessages}, "chat": {Protocol: ProtocolOpenAIText}},
+	}}
+	for _, tc := range []struct {
+		group, method, path string
+		allowed             bool
+	}{
+		{"ptretail-1", "POST", "/v1/messages", true},
+		{"ptretail-1", "POST", "/v1/responses", false},
+		{"ptretail-1", "POST", "/v1/messages/count_tokens", false},
+		{"ptretail-1", "GET", "/v1/messages", false},
+		{"ptretail-2", "POST", "/v1/chat/completions", true},
+		{"ptretail-2", "POST", "/v1/responses", true},
+		{"ptretail-2", "POST", "/v1/messages", false},
+		{"ptsub-3", "POST", "/v1/responses", true},
+		{"ptsub-3", "POST", "/v1/messages", true},
+		{"ptsub-3", "POST", "/v1/images/generations", false},
+		{"ptsub-3", "POST", "/v1beta/models/chat:generateContent", false},
+		{"ptsub-3", "GET", "/v1/models", true},
+		{"ptretail-99", "POST", "/v1/messages", false},
+		{"normal", "POST", "/v1/messages", false},
+		{"auto", "POST", "/v1/messages", false},
+	} {
+		assert.Equal(t, tc.allowed, allowEndpoint(m, tc.group, tc.method, tc.path), "%s %s %s", tc.group, tc.method, tc.path)
+	}
+	assert.False(t, allowEndpoint(nil, "ptretail-1", "POST", "/v1/messages"))
+}

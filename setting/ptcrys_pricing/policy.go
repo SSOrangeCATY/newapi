@@ -11,6 +11,7 @@ import (
 	"errors"
 	"io"
 	"math"
+	"net/http"
 	"os"
 	"regexp"
 	"strings"
@@ -153,6 +154,39 @@ func (m *Manifest) Expression(group, model string, at time.Time, quotaPerUnit fl
 
 func IsScoped(group string) bool {
 	return strings.HasPrefix(group, Prefix) || strings.HasPrefix(group, "ptsub-")
+}
+
+// AllowEndpoint is a coarse admission gate, not an authorization or price lookup.
+// A model's signed-off protocol is still checked before any request can be sent.
+func AllowEndpoint(group, method, path string) bool {
+	return allowEndpoint(active.Load(), group, method, path)
+}
+
+func allowEndpoint(m *Manifest, group, method, path string) bool {
+	if !IsScoped(group) {
+		return false
+	}
+	if method == http.MethodGet && path == "/v1/models" {
+		return true // Model discovery independently filters each price and ACL.
+	}
+	if method != http.MethodPost || m == nil {
+		return false
+	}
+	var protocol string
+	switch path {
+	case "/v1/chat/completions", "/v1/responses":
+		protocol = ProtocolOpenAIText
+	case "/v1/messages":
+		protocol = ProtocolAnthropicMessages
+	default:
+		return false
+	}
+	for _, rule := range m.Groups[group] {
+		if rule.Protocol == protocol {
+			return true
+		}
+	}
+	return false
 }
 
 // Lookup is for verified model discovery. Request admission must additionally
