@@ -23,6 +23,9 @@ import (
 const Prefix = "ptretail-"
 const MaxManifest = 4 << 20
 
+const ProtocolOpenAIText = "openai_text"
+const ProtocolAnthropicMessages = "anthropic_messages"
+
 var nameRE = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.:/-]{0,127}$`)
 var groupRE = regexp.MustCompile(`^pt(?:retail|sub)-[1-9][0-9]{0,14}$`)
 var fingerprintRE = regexp.MustCompile(`^[a-f0-9]{64}$`)
@@ -35,6 +38,7 @@ type Period struct {
 	Expr  string `json:"expr"`
 }
 type Rule struct {
+	Protocol     string   `json:"protocol,omitempty"`
 	Expr         string   `json:"expr"`
 	Timezone     string   `json:"timezone,omitempty"`
 	WeekdaysOnly bool     `json:"weekdays_only,omitempty"`
@@ -65,29 +69,44 @@ func Parse(raw []byte) (*Manifest, error) {
 			return nil, ErrUnavailable
 		}
 	}
-	validExpr := func(s string) bool {
+	validExpr := func(s, protocol string) bool {
 		if len(s) == 0 || len(s) > 8192 {
 			return false
 		}
-		got, trace, err := billingexpr.RunExpr(s, billingexpr.TokenParams{P: 1, C: 1, CR: 1, CC: 1, CC12h: 1, Len: 4})
+		got, trace, err := billingexpr.RunExpr(s, billingexpr.TokenParams{P: 1, C: 1, CR: 1, CC: 1, CC1h: 1, CC12h: 1, Len: 4})
 		if err != nil || math.IsNaN(got) || math.IsInf(got, 0) || got < 0 || trace.BillingUnit != billingexpr.BillingUnitToken {
 			return false
 		}
-		for variable := range billingexpr.UsedVars(s) {
+		vars := billingexpr.UsedVars(s)
+		for variable := range vars {
 			switch variable {
-			case "p", "c", "len", "cr", "cc", "cc12h", "tier":
+			case "p", "c", "len", "cr", "cc", "tier":
+			case "cc1h":
+				if protocol != ProtocolAnthropicMessages {
+					return false
+				}
+			case "cc12h":
+				if protocol != ProtocolOpenAIText {
+					return false
+				}
 			default:
 				return false
 			}
 		}
-		return true
+		// A native Messages quote must explicitly price each independently
+		// measured component rather than inherit a cache creation fallback.
+		return protocol != ProtocolAnthropicMessages || (vars["p"] && vars["c"] && vars["cr"] && vars["cc"] && vars["cc1h"])
 	}
 	for group, rules := range m.Groups {
 		if !groupRE.MatchString(group) || len(rules) < 1 || len(rules) > 1200 {
 			return nil, ErrUnavailable
 		}
 		for model, rule := range rules {
-			if !nameRE.MatchString(model) || !validExpr(rule.Expr) || len(rule.Periods) > 32 {
+			if rule.Protocol == "" {
+				rule.Protocol = ProtocolOpenAIText
+			}
+			if (rule.Protocol != ProtocolOpenAIText && rule.Protocol != ProtocolAnthropicMessages) ||
+				!nameRE.MatchString(model) || !validExpr(rule.Expr, rule.Protocol) || len(rule.Periods) > 32 {
 				return nil, ErrUnavailable
 			}
 			if len(rule.Periods) > 0 {
@@ -99,7 +118,7 @@ func Parse(raw []byte) (*Manifest, error) {
 			}
 			last := 0
 			for _, p := range rule.Periods {
-				if p.Start < last || p.End <= p.Start || p.End > 86400 || !validExpr(p.Expr) {
+				if p.Start < last || p.End <= p.Start || p.End > 86400 || !validExpr(p.Expr, rule.Protocol) {
 					return nil, ErrUnavailable
 				}
 				last = p.End
@@ -136,12 +155,28 @@ func IsScoped(group string) bool {
 	return strings.HasPrefix(group, Prefix) || strings.HasPrefix(group, "ptsub-")
 }
 
+// Lookup is for verified model discovery. Request admission must additionally
+// match the protocol that the evaluated quote was approved to measure.
 func Lookup(group, model string, at time.Time, scale float64) (expr string, managed bool, err error) {
+	return lookup(active.Load(), group, model, at, scale, "")
+}
+
+func LookupForProtocol(group, model string, at time.Time, scale float64, protocol string) (expr string, managed bool, err error) {
+	if protocol != ProtocolOpenAIText && protocol != ProtocolAnthropicMessages {
+		if IsScoped(group) {
+			return "", true, ErrUnavailable
+		}
+		return "", false, nil
+	}
+	return lookup(active.Load(), group, model, at, scale, protocol)
+}
+
+func lookup(m *Manifest, group, model string, at time.Time, scale float64, protocol string) (expr string, managed bool, err error) {
 	if !IsScoped(group) {
 		return "", false, nil
 	}
-	expr, ok := active.Load().Expression(group, model, at, scale)
-	if !ok {
+	expr, ok := m.Expression(group, model, at, scale)
+	if !ok || (protocol != "" && m.Groups[group][model].Protocol != protocol) {
 		return "", true, ErrUnavailable
 	}
 	return expr, true, nil

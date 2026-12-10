@@ -46,3 +46,38 @@ func TestPtcrysNominalScopedScheduleAndCache(t *testing.T) {
 	_, ok = m.Expression("unrelated", "fixture", in, 100_000_000)
 	assert.False(t, ok)
 }
+
+func TestPtcrysProtocolKeepsNativeClaudeCacheDistinct(t *testing.T) {
+	const native = `tier("claude",p*9+c*45+cr*.225+cc*11.25+cc1h*18)`
+	now := time.Now()
+	mk := func(protocol, expr string) (*Manifest, error) {
+		raw, err := json.Marshal(Manifest{Schema: 1, Purpose: "runtime", Currency: "CNY", Scale: 100_000_000,
+			SourceSHA256: strings.Repeat("a", 64), Groups: map[string]map[string]Rule{"ptretail-4": {"fixture": {Protocol: protocol, Expr: expr}}}})
+		require.NoError(t, err)
+		return Parse(raw)
+	}
+	m, err := mk(ProtocolAnthropicMessages, native)
+	require.NoError(t, err)
+	good, managed, err := lookup(m, "ptretail-4", "fixture", now, 100_000_000, ProtocolAnthropicMessages)
+	require.NoError(t, err)
+	require.True(t, managed)
+	require.Equal(t, native, good)
+	_, managed, err = lookup(m, "ptretail-4", "fixture", now, 100_000_000, ProtocolOpenAIText)
+	assert.True(t, managed)
+	assert.ErrorIs(t, err, ErrUnavailable)
+	_, managed, err = lookup(m, "ptretail-4", "fixture", now, 100_000_000, "")
+	assert.True(t, managed)
+	assert.NoError(t, err) // Model discovery is protocol-neutral.
+	for _, tc := range []struct{ protocol, expr string }{
+		{"", native},
+		{"future_provider", native},
+		{ProtocolAnthropicMessages, `tier("missing_1h",p+c+cr+cc)`},
+		{ProtocolAnthropicMessages, native + `+cc12h`},
+	} {
+		_, err := mk(tc.protocol, tc.expr)
+		assert.ErrorIs(t, err, ErrUnavailable)
+	}
+	legacy, err := mk("", `tier("existing",p+c+cc12h)`)
+	require.NoError(t, err)
+	assert.Equal(t, ProtocolOpenAIText, legacy.Groups["ptretail-4"]["fixture"].Protocol)
+}
